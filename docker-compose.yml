@@ -1,0 +1,15 @@
+services:
+  block-simplifier:
+    build: .
+    image: block-simplifier:latest
+    container_name: block-simplifier
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    # 服务本身无状态、无外部依赖，断网环境可正常运行
+    networks:
+      - simplifier-net
+
+networks:
+  simplifier-net:
+    driver: bridge
