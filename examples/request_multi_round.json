@@ -1,0 +1,138 @@
+{
+  "blocks": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "block_id": "L"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [
+                -10.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0
+              ],
+              [
+                0.35,
+                2.5
+              ],
+              [
+                -0.35,
+                5.0
+              ],
+              [
+                0.35,
+                7.5
+              ],
+              [
+                0.0,
+                10.0
+              ],
+              [
+                -10.0,
+                10.0
+              ],
+              [
+                -10.0,
+                0.0
+              ]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "block_id": "R"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [
+                10.0,
+                0.0
+              ],
+              [
+                10.0,
+                10.0
+              ],
+              [
+                0.0,
+                10.0
+              ],
+              [
+                0.35,
+                7.5
+              ],
+              [
+                -0.35,
+                5.0
+              ],
+              [
+                0.35,
+                2.5
+              ],
+              [
+                0.0,
+                0.0
+              ],
+              [
+                10.0,
+                0.0
+              ]
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "doorplates": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "point_id": "DP-001",
+          "block_id": "R"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [
+            9.0,
+            5.0
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "point_id": "DP-002",
+          "block_id": "L"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [
+            -9.0,
+            5.0
+          ]
+        }
+      }
+    ]
+  },
+  "area_tolerance_by_block": {
+    "L": 2.0,
+    "R": 2.0
+  },
+  "vertex_budget": 8,
+  "block_id_field": "block_id",
+  "point_id_field": "point_id",
+  "point_block_id_field": "block_id"
+}

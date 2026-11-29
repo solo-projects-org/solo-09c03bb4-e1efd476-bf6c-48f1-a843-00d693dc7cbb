@@ -81,6 +81,10 @@ class Chain:
     pairs: list[tuple[Node, Node]]
     closed: bool
     active: list[bool]  # 与 pairs 等长，标记该链顶点是否仍存活
+    # 两侧各自“仍存活共边顶点坐标”的集合，随 active 增量维护；
+    # 等价于每次现算 {pairs[k][side].coord | active[k]}，但避免 O(n) 重复扫描。
+    alive_coords_a: set[tuple[float, float]] = field(default_factory=set)
+    alive_coords_b: set[tuple[float, float]] = field(default_factory=set)
 
     def side_nodes(self, side: int, i: int) -> tuple[Node, Node, Node]:
         """返回 (前驱节点, 当前节点, 后继节点)，按该侧街坊自身的环方向。
@@ -90,13 +94,20 @@ class Chain:
         """
         node = self.pairs[i][side]
         prev_node, next_node = node.prev, node.next
-        chain_coords = {self.pairs[k][side].coord for k in range(len(self.pairs))
-                        if self.active[k]}
+        chain_coords = self.alive_coords_a if side == 0 else self.alive_coords_b
         if prev_node is None or next_node is None or prev_node is next_node:
             raise SimplifyInputError("环已退化，不能继续删点")
         if prev_node.coord not in chain_coords or next_node.coord not in chain_coords:
             raise SimplifyInputError("该点已退化为共边链端点，不可删除")
         return prev_node, node, next_node
+
+    def deactivate(self, i: int) -> None:
+        """标记链上第 i 个顶点已删除（两侧同步），同步维护存活坐标集合。"""
+        if not self.active[i]:
+            return
+        self.active[i] = False
+        self.alive_coords_a.discard(self.pairs[i][0].coord)
+        self.alive_coords_b.discard(self.pairs[i][1].coord)
 
 
 # --------------------------------------------------------------------------- #
@@ -395,6 +406,8 @@ def _make_chain(
         pairs=pairs,
         closed=closed,
         active=[True] * len(pairs),
+        alive_coords_a={p[0].coord for p in pairs},
+        alive_coords_b={p[1].coord for p in pairs},
     )
 
 
@@ -529,33 +542,76 @@ def simplify(
     initial_count = sum(len(r.nodes) for r in records)
     total = initial_count
 
-    # 每轮按当前最新状态重建候选堆，保证堆内面积与可行性都是新鲜的
-    def build_heap() -> list[tuple[float, int, int, int]]:
-        h: list[tuple[float, int, int, int]] = []
-        seq = 0
-        for ch in chains:
-            n = len(ch.pairs)
-            rng = range(n) if ch.closed else range(1, n - 1)
-            for i in rng:
-                if not ch.active[i]:
-                    continue
-                ev = evaluate_candidate(ch, i, block_map, tol, door_index)
-                heapq.heappush(h, (ev.triangle_area, seq, ch.chain_id, i))
-                seq += 1
-        return h
+    def candidate_indices(ch: Chain) -> range:
+        """本链上可参与删点的下标范围：开路链去掉两端受保护端点。"""
+        n = len(ch.pairs)
+        return range(n) if ch.closed else range(1, n - 1)
+
+    def priority_of(ch: Chain, i: int) -> float:
+        """候选优先级 = 当前邻点构成的删除三角形面积（不做可行性与门牌校验）。
+
+        仅用于排序；能否删除在出堆时再按当时邻点、门牌、累计面积判定。
+        退化情形返回 0.0，与 evaluate_candidate 的 triangle_area 一致。
+        """
+        if not ch.active[i]:
+            return 0.0
+        if ch.closed:
+            if sum(ch.active) < 4:
+                return 0.0
+        elif i <= 0 or i >= len(ch.pairs) - 1:
+            return 0.0
+        try:
+            prev_a, node_a, next_a = ch.side_nodes(0, i)
+            prev_b, node_b, next_b = ch.side_nodes(1, i)
+        except SimplifyInputError:
+            return 0.0
+        t_a = _cross_double(prev_a.coord, node_a.coord, next_a.coord)
+        t_b = _cross_double(prev_b.coord, node_b.coord, next_b.coord)
+        if abs(abs(t_b) - abs(t_a)) > _REL_EPS * max(1.0, abs(t_a)):
+            raise SimplifyInputError(
+                f"共边链 {ch.chain_id} 两侧三角形面积不一致，顶点未对齐"
+            )
+        return abs(t_a) / 2.0
+
+    # 固定并列序：链顺序 + 链内下标顺序。首轮排定后不变，是排序的最终决胜键。
+    tie_order: dict[tuple[int, int], int] = {}
+    seq = 0
+    for ch in chains:
+        for i in candidate_indices(ch):
+            tie_order[(ch.chain_id, i)] = seq
+            seq += 1
+
+    # 每条链“顶点坐标 -> 链内下标”，删点后由存活邻点坐标反查其候选下标。
+    coord_index = {
+        ch.chain_id: {ch.pairs[k][0].coord: k for k in range(len(ch.pairs))}
+        for ch in chains
+    }
+
+    # 排序记录（优先队列）：entry = (面积, 并列序, chain_id, 下标)。
+    # 首轮一次性建好；后续轮次只移除已删折点，并为邻点改变的折点重算面积。
+    heap: list[tuple[float, int, int, int]] = [
+        (priority_of(ch, i), tie_order[(ch.chain_id, i)], ch.chain_id, i)
+        for ch in chains for i in candidate_indices(ch) if ch.active[i]
+    ]
+    heapq.heapify(heap)
 
     removals: list[dict[str, Any]] = []
     while total > vertex_budget:
-        # 一轮：重建堆后逐个处理；不可行候选直接跳过，等下一轮（邻域可能已变）
-        heap = build_heap()
+        # 一轮：按轮首已排定的顺序逐个尝试。轮内不更新排序，
+        # 因此同轮内邻点改变不会改变后续折点的处理顺序（轮首面积/并列序）。
         removed_in_round = False
+        deferred: list[tuple[float, int, int, int]] = []  # 本轮删不掉，下轮再试
+        changed: set[tuple[int, int]] = set()  # 邻点改变，下轮需重算面积
         while heap and total > vertex_budget:
-            _, _, cid, idx = heapq.heappop(heap)
+            area, order_v, cid, idx = heapq.heappop(heap)
             ch = chains[cid]
             if not ch.active[idx]:
-                continue
+                continue  # 该折点本轮更早已被删除，从排序中移除即可
+
             ev = evaluate_candidate(ch, idx, block_map, tol, door_index)
             if not ev.feasible:
+                # 本轮不再重试；下轮按当时邻点/门牌/累计面积重新判定
+                deferred.append((area, order_v, cid, idx))
                 continue
 
             # 执行两侧同步删点
@@ -569,7 +625,7 @@ def simplify(
             prev_a.next, next_a.prev = next_a, prev_a
             prev_b.next, next_b.prev = next_b, prev_b
             node_a.active = node_b.active = False
-            ch.active[idx] = False
+            ch.deactivate(idx)
             rec_a.delta2 += -t_a
             rec_b.delta2 += -t_b
             # 共边两侧各删一个顶点，按环计数应减 2
@@ -581,9 +637,28 @@ def simplify(
                 "triangle_area_m2": ev.triangle_area,
             })
 
-        # 预算达标；或整轮一个点都删不动 -> 确认在当前约束下卡死
+            # 两侧链表跳位后，只有新的直接邻点三角形面积会变化
+            for node in (prev_a, next_a, prev_b, next_b):
+                j = coord_index[cid].get(node.coord)
+                if j is not None and ch.active[j] and (
+                        ch.closed or 0 < j < len(ch.pairs) - 1):
+                    changed.add((cid, j))
+
+        # 预算达标；或整轮一个点都删不动 -> 在当前约束下确实卡死
         if total <= vertex_budget or not removed_in_round:
             break
+
+        # 进入下一轮：把本轮删不掉的折点放回排序。
+        # 邻点已改变的折点用新面积重排；其余沿用轮首面积，保持原并列顺序。
+        # 本轮堆已清空，故未进 deferred 的存活候选不存在——无需额外补入。
+        for area, order_v, cid, idx in deferred:
+            key = (cid, idx)
+            if not chains[cid].active[idx]:
+                continue
+            if key in changed:
+                area = priority_of(chains[cid], idx)
+                changed.discard(key)
+            heapq.heappush(heap, (area, order_v, cid, idx))
 
     achieved = total <= vertex_budget
 
